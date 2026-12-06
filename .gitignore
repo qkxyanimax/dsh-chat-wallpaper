@@ -1,0 +1,16 @@
+# user wallpapers - this repo ships none of them
+wallpapers/*.jpg
+wallpapers/*.jpeg
+wallpapers/*.png
+wallpapers/*.webp
+wallpapers/*.svg
+!wallpapers/README.md
+
+# generated manifest
+wallpapers/index.png
+
+# build leftovers
+node_modules/
+_snapshots/
+*.log
+shot*.png

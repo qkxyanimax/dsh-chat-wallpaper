@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chat background",
+    "description": "Paints a wallpaper behind the conversation column: adjustable scrim, transcript cut-off, per-image zoom and focal point, slideshow with shuffle, and a wallpaper-only peek mode. Images live in the wallpapers folder."
+  }
+}

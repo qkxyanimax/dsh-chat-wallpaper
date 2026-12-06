@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Chat background">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0f1b2d"/>
+  <circle cx="43" cy="22" r="7" fill="#f2c86b"/>
+  <path d="M6 46 L22 26 L33 39 L41 30 L60 50 L60 52 A8 8 0 0 1 52 60 L12 60 A6 6 0 0 1 6 54 Z" fill="#2f6f8f"/>
+  <path d="M6 50 L21 38 L34 50 L44 42 L60 54 L60 54 A8 8 0 0 1 52 60 L12 60 A6 6 0 0 1 6 54 Z" fill="#1d4a63"/>
+</svg>
