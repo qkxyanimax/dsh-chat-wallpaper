@@ -1,5 +1,10 @@
 # dsh-chat-wallpaper
 
+[![stars](https://img.shields.io/github/stars/qkxyanimax/dsh-chat-wallpaper?style=flat-square)](https://github.com/qkxyanimax/dsh-chat-wallpaper/stargazers)
+[![license](https://img.shields.io/github/license/qkxyanimax/dsh-chat-wallpaper?style=flat-square)](LICENSE)
+[![last commit](https://img.shields.io/github/last-commit/qkxyanimax/dsh-chat-wallpaper?style=flat-square)](https://github.com/qkxyanimax/dsh-chat-wallpaper/commits/main)
+[![verify](https://img.shields.io/github/actions/workflow/status/qkxyanimax/dsh-chat-wallpaper/verify.yml?style=flat-square&label=verify)](https://github.com/qkxyanimax/dsh-chat-wallpaper/actions/workflows/verify.yml)
+
 给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的对话区加一张壁纸：壁纸只铺在**对话列**后面，侧边栏、设置页不动。右上角图标打开设置面板。
 
 > 插件只改写前端表现层，不碰 DSH 本体，禁用即完全还原。
