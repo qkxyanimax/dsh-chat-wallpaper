@@ -384,6 +384,19 @@ window.__ModuleLoader__.load({
     let cachedSeat = null
     let cachedView = null
 
+    // The composer seat owns the fallback input and every takeover that
+    // replaces it (approval, question, plan review). A transcript mask must
+    // never cover that subtree: its cut line is measured from the seat bottom,
+    // so masking a takeover would slice its own action row. `touchesComposer`
+    // is true for the seat, anything inside it, and any box that owns it — all
+    // three are wrong targets for the cut, not just ancestors of the seat.
+    function touchesComposer(node) {
+      if (!node || typeof node.matches !== 'function') return false
+      return node.matches('[data-composer-seat]')
+        || node.closest('[data-composer-seat]') !== null
+        || node.querySelector('[data-composer-seat]') !== null
+    }
+
     function measurePaper() {
       // While peeking the composer is hidden and the scrollport grows; any
       // re-measure would rescale the wallpaper. Keep the frozen geometry.
@@ -410,7 +423,6 @@ window.__ModuleLoader__.load({
 
         // Turn rail: a narrow, tall strip hugging the column's right edge.
         let rail = cachedRail && cachedRail.isConnected ? cachedRail : null
-        let railScore = Infinity
         if (measureFull || !rail) {
         rail = null
         // The navigator is a tall, narrow strip: rank candidates by height and
@@ -418,28 +430,49 @@ window.__ModuleLoader__.load({
         // purely by width used to latch onto a 28x28 control.
         const railCandidates = []
         for (const el of column.querySelectorAll('*')) {
+          // Composer controls (send button, model chip) are 28–34px squares
+          // sitting near the same right gutter. When the real navigator is
+          // compressed or hidden (both sidebars open), they are the tallest
+          // small boxes left; they must never stand in for the turn rail.
+          // Only the seat's own subtree matters here (the candidate walk is
+          // O(n); closest() stays cheap, querySelector() would not).
+          if (el.closest('[data-composer-seat]') !== null) continue
           const r = el.getBoundingClientRect()
           if (r.width < 14 || r.width > 160) continue
+          // A rail is a portrait strip: a square control or a wide banner is
+          // not one, no matter how close it sits to the gutter.
+          if (r.height < 40 || r.height <= r.width) continue
           const gap = columnBox.right - r.right
           if (gap < -12 || gap > 90) continue
           railCandidates.push({ el, height: r.height, near: gap + Math.abs(r.width - 28) })
         }
-        // The strip is tall; a 28x28 control must never win. Require real
-        // height first, then rank by height and only then by the gutter fit.
-        let railTall = railCandidates.filter((item) => item.height >= 40)
-        if (railTall.length === 0) railTall = railCandidates.filter((item) => item.height >= 20)
-        railTall.sort((a, b) => (b.height - a.height) || (a.near - b.near))
-        rail = railTall.length > 0 ? railTall[0].el : null
+        // No short-control fallback: when the navigator is compressed below a
+        // strip (both sidebars open), paint no rail rather than one on the
+        // send button.
+        railCandidates.sort((a, b) => (b.height - a.height) || (a.near - b.near))
+        rail = railCandidates.length > 0 ? railCandidates[0].el : null
         cachedRail = rail
         }
         for (const el of document.querySelectorAll('[data-chat-bg-rail]')) {
-          if (el !== rail) el.removeAttribute('data-chat-bg-rail')
+          if (el !== rail) {
+            el.removeAttribute('data-chat-bg-rail')
+            el.style.removeProperty('--chat-bg-rail-right')
+            // Undo only the containing block this plugin added; a position the
+            // host set inline is not ours to clear.
+            if (el.hasAttribute('data-chat-bg-rail-position')) {
+              el.removeAttribute('data-chat-bg-rail-position')
+              el.style.removeProperty('position')
+            }
+          }
         }
         if (rail) {
           if (!rail.hasAttribute('data-chat-bg-rail')) {
             rail.setAttribute('data-chat-bg-rail', '')
             // Only add a containing block when the rail is static; never break sticky.
-            if (getComputedStyle(rail).position === 'static') rail.style.position = 'relative'
+            if (getComputedStyle(rail).position === 'static') {
+              rail.style.position = 'relative'
+              rail.setAttribute('data-chat-bg-rail-position', '')
+            }
           }
           // Never paint past the scrollport edge, otherwise the right corners get clipped.
           const railBox = rail.getBoundingClientRect()
@@ -472,7 +505,7 @@ window.__ModuleLoader__.load({
           if (sample) {
             let node = sample.parentElement
             while (node && node !== column) {
-              if (seatEl && node.contains(seatEl)) break
+              if (touchesComposer(node)) break
               const overflow = getComputedStyle(node).overflowY
               if ((overflow === 'auto' || overflow === 'scroll') && node.clientHeight > 100) {
                 viewEl = node
@@ -488,7 +521,7 @@ window.__ModuleLoader__.load({
             let node = sample
             let best = null
             while (node && node !== scrollEl && node !== column) {
-              if (seatEl && node.contains(seatEl)) break
+              if (touchesComposer(node)) break
               if (node.getBoundingClientRect().height > 120) best = node
               node = node.parentElement
             }
@@ -499,9 +532,7 @@ window.__ModuleLoader__.load({
           if (!viewEl && scrollEl) {
             let best = 0
             for (const child of scrollEl.children) {
-              if (child.hasAttribute('data-composer-seat')) continue
-              if (child.closest('[data-composer-seat]')) continue
-              if (seatEl && child.contains(seatEl)) continue
+              if (touchesComposer(child)) continue
               const box = child.getBoundingClientRect()
               if (box.height <= 120) continue
               if (box.height > best) {
@@ -511,6 +542,9 @@ window.__ModuleLoader__.load({
             }
           }
 
+          // A takeover's own copy (<p>, headline) resolves to a box inside the
+          // seat; never let that become the masked transcript.
+          if (viewEl && touchesComposer(viewEl)) viewEl = null
           cachedView = viewEl
         }
         const viewEl = cachedView
@@ -519,8 +553,10 @@ window.__ModuleLoader__.load({
         }
 
         let cutValue = null
-        const target = viewEl || (scrollEl !== column ? scrollEl : null)
-        if (seatEl && target) {
+        // Masking the scroll body itself would cut through the composer seat;
+        // without a transcript box there is nothing to cut, so skip the mask.
+        const target = viewEl || (scrollEl !== column && !touchesComposer(scrollEl) ? scrollEl : null)
+        if (seatEl && target && !touchesComposer(target)) {
           if (!target.hasAttribute('data-chat-bg-view')) target.setAttribute('data-chat-bg-view', '')
           cutValue = updateCut(seatEl, target)
         }
@@ -623,6 +659,13 @@ window.__ModuleLoader__.load({
       const seat = seatEl || document.querySelector('[data-composer-seat]')
       const view = viewEl || document.querySelector('[data-chat-bg-view]')
       if (!seat || !view) return null
+      // A mask must never slice the composer itself. This can only happen if a
+      // stale or misdetected target wraps the seat; drop the mask rather than
+      // cutting into the input card or an approval/question takeover.
+      if (touchesComposer(view)) {
+        if (view.hasAttribute && view.hasAttribute('data-chat-bg-view')) view.removeAttribute('data-chat-bg-view')
+        return null
+      }
       const extra = FILTERS.state.cutExtra === undefined ? 60 : FILTERS.state.cutExtra
       const stripTop = seat.getBoundingClientRect().bottom - CUT_HEIGHT - extra
       const cutTop = stripTop - view.getBoundingClientRect().top

@@ -1,6 +1,6 @@
 {
   "name": "dsh-chat-wallpaper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Wallpaper behind the DSH conversation column: scrim, per-image zoom and framing, slideshow, wallpaper-only peek mode.",
   "license": "MIT",
   "type": "module",
