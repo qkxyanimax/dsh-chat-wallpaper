@@ -361,6 +361,13 @@ window.__ModuleLoader__.load({
     }
 
     let measureFull = true
+    // A width animation (sidebar opening/closing, the 0.3s grid track) changes
+    // the column every frame. Re-discovering the rail/view on every one of
+    // those frames walks the whole conversation and blocks the main thread,
+    // which reads as the column taking a while to expand. Keep the heavy
+    // discovery until the track settles; the light per-frame pass still moves
+    // the cut line and paper.
+    let resizeSettleUntil = 0
     let cachedRail = null
     let cachedSeat = null
     let cachedView = null
@@ -404,7 +411,7 @@ window.__ModuleLoader__.load({
 
         // Turn rail: a narrow, tall strip hugging the column's right edge.
         let rail = cachedRail && cachedRail.isConnected ? cachedRail : null
-        if (measureFull || !rail) {
+        if ((measureFull || !rail) && performance.now() >= resizeSettleUntil) {
         rail = null
         // The navigator is a tall, narrow strip: rank candidates by height and
         // only then by how closely they sit on the 28px/gutter profile. Picking
@@ -475,7 +482,7 @@ window.__ModuleLoader__.load({
         // Walk up from real message content: the highest ancestor that does
         // not contain the composer is the transcript holder, whatever the
         // nesting looks like after a reload.
-        if (measureFull || !cachedView || !cachedView.isConnected) {
+        if ((measureFull || !cachedView || !cachedView.isConnected) && performance.now() >= resizeSettleUntil) {
           cachedView = null
           let viewEl = null
           const sample = scrollEl && scrollEl.querySelector('p, li, pre, h1, h2, h3, td')
@@ -1153,7 +1160,10 @@ window.__ModuleLoader__.load({
         if (!open) return undefined
         const close = (event) => {
           const target = event && event.target
-          if (target && typeof target.closest === 'function' && target.closest('.chat-bg-panel')) return
+          // The trigger is the toggle: its mousedown must not close the panel
+          // first, or the click would immediately reopen it instead of closing.
+          if (target && typeof target.closest === 'function'
+            && (target.closest('.chat-bg-panel') || target.closest('.chat-bg-trigger'))) return
           setOpen(false)
         }
         document.addEventListener('mousedown', close)
@@ -1241,9 +1251,10 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           let frame = 0
           let burst = 0
+          let settleTimer = 0
           let observedRoot = null
           let observedScroll = null
-          const observer = new ResizeObserver(() => schedule())
+          const observer = new ResizeObserver(() => { schedule(true) })
 
           // The window size does not change when a sidebar opens, so the
           // document element reports nothing. Observe the column itself.
@@ -1268,12 +1279,26 @@ window.__ModuleLoader__.load({
             syncObserved()
             if (performance.now() < burst) frame = requestAnimationFrame(tick)
           }
-          const schedule = () => {
+          const schedule = (fromResize) => {
+            const now = performance.now()
+            if (fromResize) {
+              // Hold the heavy re-discovery until the track has been still for
+              // a beat; the per-frame light pass still follows the cut line.
+              resizeSettleUntil = now + 250
+              clearTimeout(settleTimer)
+              settleTimer = setTimeout(() => {
+                resizeSettleUntil = 0
+                measureFull = true
+                burst = performance.now() + 150
+                if (frame === 0) frame = requestAnimationFrame(tick)
+              }, 260)
+            }
             measureFull = true
-            burst = performance.now() + 800
+            burst = now + 800
             if (frame === 0) frame = requestAnimationFrame(tick)
           }
-          window.addEventListener('resize', schedule)
+          const onWindowResize = () => { schedule(true) }
+          window.addEventListener('resize', onWindowResize)
           try {
             observer.observe(document.documentElement)
           } catch {
@@ -1306,7 +1331,8 @@ window.__ModuleLoader__.load({
           syncScrollTarget()
 
           return () => {
-            window.removeEventListener('resize', schedule)
+            window.removeEventListener('resize', onWindowResize)
+            clearTimeout(settleTimer)
             clearInterval(scrollTimer)
             if (scrollTarget) scrollTarget.removeEventListener('scroll', onScroll)
             if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame)
