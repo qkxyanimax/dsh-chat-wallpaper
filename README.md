@@ -43,6 +43,19 @@ dsh plugin add https://github.com/qkxyanimax/dsh-chat-wallpaper
 ~/.dsh/profiles/<profile>/node_modules/dsh-chat-wallpaper
 ```
 
+## 更新
+
+插件页的版本标签显示的是**当前已安装**的版本。从 Git 地址安装的副本没有 npm 版本列表，DSH 插件页不会自动提示新版本；需要手动更新：
+
+1. 查看 [CHANGELOG.md](CHANGELOG.md) 或仓库的 Releases 页面，确认有新版本。
+2. 在插件页卸载当前版本。
+3. 重新「添加插件」，填入仓库地址安装。
+4. 重启 DSH。重装后插件页的版本标签会变成新版本（例如 `v1.0.1`）。
+
+`~/.dsh/backgrounds/` 里的壁纸不受影响；设置面板里的参数存在 DSH 的本地存储里，重装后仍在。
+
+> 发布到 npm 后，插件页就能直接检查版本并显示「更新」按钮；在此之前，Git 安装以手动重装为准。
+
 ## 添加壁纸
 
 把图片放进 **`~/.dsh/backgrounds/`**（Windows 是 `C:\Users\<你>\.dsh\backgrounds\`），面板里点「刷新」即可，**不用重启**。
