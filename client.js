@@ -53,24 +53,25 @@ html[data-chat-bg="on"] [data-chat-bg-rail] {
   background: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  isolation: isolate;
 }
-html[data-chat-bg="on"] [data-chat-bg-rail]::before {
+/* The fill lives on the navigator's stable slot, not on the nav: the nav's
+   inner virtualized scroller is repainted on every fast-scroll frame and takes
+   its background/stacking context with it. The slot survives those frames, and
+   its pseudo-element is painted with the slot, behind the nav's marks. */
+html[data-chat-bg="on"] [data-chat-bg-rail-slot]::before {
   content: '';
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: calc(-1 * var(--chat-bg-rail-right, 0px));
-  z-index: -1;
+  left: var(--chat-bg-rail-left, 0px);
+  top: var(--chat-bg-rail-top, 0px);
+  width: var(--chat-bg-rail-width, 0px);
+  height: var(--chat-bg-rail-height, 0px);
+  z-index: 0;
   border-radius: 10px;
-  /* No backdrop-filter here: Chromium drops backdrop layers while the
-     scroll container underneath is moving, which reads as flicker or a
-     fully missing strip when scrolling down. A flat translucent fill is
-     stable at every scroll speed. */
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   background: var(--chat-bg-rail-bg, transparent);
+  pointer-events: none;
+}
+html[data-chat-bg="on"] [data-chat-bg-rail]::before {
+  content: none;
 }
 
 /* Wallpaper-only "peek" mode: every piece of chrome gets out of the way. */
@@ -184,6 +185,21 @@ html[data-chat-bg="on"] [data-chat-bg-root]::after {
   background: var(--dsw-alias-bg-l2, #f5f5f5); color: inherit; }
 .chat-bg-btn:hover { background: var(--dsw-alias-bg-l3, #ececec); }
 .chat-bg-note { color: var(--dsw-alias-label-tertiary, #999); font-size: 11px; margin-top: 6px; word-break: break-all; }
+#chat-bg-rail-debug {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 2147483000;
+  max-width: min(480px, 80vw);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #f2f2f2;
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  pointer-events: none;
+  opacity: 0.95;
+}
 `
 
 function defaults() {
@@ -280,6 +296,7 @@ const T = {
     paper: '正文底',
     focus: '构图（点哪对准哪）', focusHint: '在预览上点一下，或按住拖动，选择显示哪一块',
     images: '图片', copy: '复制路径', copied: '已复制', copyFail: '复制失败', refresh: '刷新', empty: '把图片放进 wallpapers 文件夹后点刷新',
+    railDebug: '时间轴诊断',
     noWorkspace: '没有读到工作区列表', default: '默认', scopePending: '当前全局生效；按工作区限定暂时停用，等稳定后再恢复',
   },
   en: {
@@ -287,6 +304,7 @@ const T = {
     paper: 'Text backdrop',
     focus: 'Focal point', focusHint: 'Click or drag on the preview to choose the visible part',
     images: 'Images', copy: 'Copy path', copied: 'Copied', copyFail: 'Copy failed', refresh: 'Refresh', empty: 'Drop images into wallpapers/ then refresh',
+    railDebug: 'Rail diagnostics',
     noWorkspace: 'No workspace list available', default: 'Default', scopePending: 'Active everywhere for now; per-workspace scoping is paused',
   },
 }
@@ -356,6 +374,8 @@ window.__ModuleLoader__.load({
       FILTERS.state = { ...FILTERS.state, ...patch }
       saveState(FILTERS.state)
       paint()
+      renderRailBadge()
+      railDirty = true
       measurePaper()
       for (const listener of [...FILTERS.listeners]) listener()
     }
@@ -369,8 +389,23 @@ window.__ModuleLoader__.load({
     // the cut line and paper.
     let resizeSettleUntil = 0
     let cachedRail = null
+    let cachedRailState = ''
+    let railBadge = null
+    let railTrace = []
+    let railMaskState = 'hidden'
+    let railCandidate = null
+    let railCandidateSince = 0
+    let railHiddenAt = 0
+    let railShownOnce = false
+    let railStructDirty = false
+    let railDirty = true
+    let railContentHeightCached = -1
+    let railGeo = null
+    let railRecheck = () => {}
     let cachedSeat = null
     let cachedView = null
+    let lastSessionKey = null
+    let sessionSettleUntil = 0
 
     // The composer seat owns the fallback input and every takeover that
     // replaces it (approval, question, plan review). A transcript mask must
@@ -383,6 +418,123 @@ window.__ModuleLoader__.load({
       return node.matches('[data-composer-seat]')
         || node.closest('[data-composer-seat]') !== null
         || node.querySelector('[data-composer-seat]') !== null
+    }
+
+    function renderRailBadge() {
+      if (!FILTERS.state.railDebug) {
+        if (railBadge && railBadge.parentNode) railBadge.parentNode.removeChild(railBadge)
+        railBadge = null
+        return
+      }
+      if (!railBadge) {
+        railBadge = document.createElement('div')
+        railBadge.id = 'chat-bg-rail-debug'
+        document.body.appendChild(railBadge)
+      }
+      railBadge.textContent = railTrace.length > 0
+        ? railTrace.join('\n')
+        : 'rail: waiting...'
+    }
+
+    function setRailState(next) {
+      if (next === cachedRailState) return
+      cachedRailState = next
+      debugLog('rail: ' + next)
+      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+      railTrace.push(time + '  ' + next)
+      if (railTrace.length > 8) railTrace.shift()
+      renderRailBadge()
+    }
+
+    function clearRailSlot(slot) {
+      if (!slot) return
+      if (slot.hasAttribute('data-chat-bg-rail-slot')) {
+        slot.removeAttribute('data-chat-bg-rail-slot')
+      }
+      for (const name of [
+        '--chat-bg-rail-top', '--chat-bg-rail-left',
+        '--chat-bg-rail-width', '--chat-bg-rail-height',
+      ]) {
+        slot.style.removeProperty(name)
+      }
+      if (slot.hasAttribute('data-chat-bg-rail-slot-position')) {
+        slot.removeAttribute('data-chat-bg-rail-slot-position')
+        slot.style.removeProperty('position')
+      }
+    }
+
+    function clearRailTag(el) {
+      if (!el) return
+      if (el.hasAttribute('data-chat-bg-rail')) el.removeAttribute('data-chat-bg-rail')
+      el.style.removeProperty('--chat-bg-rail-right')
+      // Undo only the containing block this plugin added; a position the host
+      // set inline is not ours to clear.
+      if (el.hasAttribute('data-chat-bg-rail-position')) {
+        el.removeAttribute('data-chat-bg-rail-position')
+        el.style.removeProperty('position')
+      }
+      clearRailSlot(el.parentElement)
+    }
+
+    function applyRailTag(el, columnBox) {
+      if (!el.hasAttribute('data-chat-bg-rail')) el.setAttribute('data-chat-bg-rail', '')
+      const box = el.getBoundingClientRect()
+      const navRight = columnBox.right - box.right
+      if (railGeo === null
+        || Math.abs(railGeo.columnWidth - columnBox.width) > 2
+        || Math.abs(railGeo.navRight - navRight) > 2) {
+        railGeo = {
+          columnWidth: columnBox.width,
+          navRight,
+          height: box.height,
+          room: Math.max(0, Math.min(14, navRight - 4)),
+        }
+      }
+      const slot = el.parentElement
+      if (!slot) return
+      if (!slot.hasAttribute('data-chat-bg-rail-slot')) {
+        slot.setAttribute('data-chat-bg-rail-slot', '')
+        if (getComputedStyle(slot).position === 'static') {
+          slot.style.position = 'relative'
+          slot.setAttribute('data-chat-bg-rail-slot-position', '')
+        }
+      }
+      const slotBox = slot.getBoundingClientRect()
+      slot.style.setProperty('--chat-bg-rail-top', (box.top - slotBox.top).toFixed(1) + 'px')
+      slot.style.setProperty('--chat-bg-rail-left', (box.left - slotBox.left).toFixed(1) + 'px')
+      slot.style.setProperty('--chat-bg-rail-width', (box.width + railGeo.room).toFixed(1) + 'px')
+      slot.style.setProperty('--chat-bg-rail-height', box.height.toFixed(1) + 'px')
+    }
+
+    // The host's turn navigator is a <nav> of per-turn buttons. Mark buttons
+    // carry data-index; a visible nav without them is kept as a compatibility
+    // fallback. Returns why no rail was painted, so a missing strip can be
+    // told apart from one that the sidebar hid or squashed.
+    function findRailNav(column, columnBox) {
+      let best = null
+      let hidden = false
+      let squashed = false
+      for (const nav of column.querySelectorAll('nav')) {
+        if (nav.closest('[data-composer-seat]') !== null) continue
+        const box = nav.getBoundingClientRect()
+        if (box.width < 1 || box.height < 1) {
+          if (getComputedStyle(nav).display === 'none') hidden = true
+          else squashed = true
+          continue
+        }
+        if (box.width > 60) continue
+        const gap = columnBox.right - box.right
+        if (gap < -12 || gap > 90) continue
+        const marks = nav.querySelectorAll('button[data-index]').length
+        if (marks === 0 && nav.querySelector('button') === null) continue
+        if (!best || marks > best.marks) best = { el: nav, marks, height: box.height }
+      }
+      if (best !== null) {
+        return { el: best.el, reason: best.height < 40 ? 'compressed' : 'ok' }
+      }
+      if (hidden) return { el: null, reason: 'hidden-by-sidebar' }
+      if (squashed) return { el: null, reason: 'squashed' }
+      return { el: null, reason: 'too-few' }
     }
 
     function measurePaper() {
@@ -409,63 +561,180 @@ window.__ModuleLoader__.load({
         }
         if (!column.hasAttribute('data-chat-bg-root')) column.setAttribute('data-chat-bg-root', '')
 
-        // Turn rail: a narrow, tall strip hugging the column's right edge.
-        let rail = cachedRail && cachedRail.isConnected ? cachedRail : null
-        if ((measureFull || !rail) && performance.now() >= resizeSettleUntil) {
-        rail = null
-        // The navigator is a tall, narrow strip: rank candidates by height and
-        // only then by how closely they sit on the 28px/gutter profile. Picking
-        // purely by width used to latch onto a 28x28 control.
-        const railCandidates = []
-        for (const el of column.querySelectorAll('*')) {
-          // Composer controls (send button, model chip) are 28–34px squares
-          // sitting near the same right gutter. When the real navigator is
-          // compressed or hidden (both sidebars open), they are the tallest
-          // small boxes left; they must never stand in for the turn rail.
-          // Only the seat's own subtree matters here (the candidate walk is
-          // O(n); closest() stays cheap, querySelector() would not).
-          if (el.closest('[data-composer-seat]') !== null) continue
-          const r = el.getBoundingClientRect()
-          if (r.width < 14 || r.width > 160) continue
-          // A rail is a portrait strip: a square control or a wide banner is
-          // not one, no matter how close it sits to the gutter.
-          if (r.height < 40 || r.height <= r.width) continue
-          const gap = columnBox.right - r.right
-          if (gap < -12 || gap > 90) continue
-          railCandidates.push({ el, height: r.height, near: gap + Math.abs(r.width - 28) })
+        // Switching sessions swaps the transcript and navigator under the same
+        // column without necessarily changing its width or firing a nav
+        // mutation (views can simply be hidden). Treat the session id as a
+        // structural change so the rail and transcript are rediscovered.
+        // Prefer the visible session box: inactive sessions may stay mounted
+        // and hidden, and querySelector would then keep reporting the old id.
+        let sessionEl = null
+        let sessionArea = -1
+        for (const el of column.querySelectorAll('[data-conversation-session]')) {
+          const box = el.getBoundingClientRect()
+          const area = box.width * box.height
+          if (box.width > 0 && box.height > 0 && area > sessionArea) {
+            sessionArea = area
+            sessionEl = el
+          }
         }
-        // No short-control fallback: when the navigator is compressed below a
-        // strip (both sidebars open), paint no rail rather than one on the
-        // send button.
-        railCandidates.sort((a, b) => (b.height - a.height) || (a.near - b.near))
-        rail = railCandidates.length > 0 ? railCandidates[0].el : null
-        cachedRail = rail
+        if (sessionEl === null) sessionEl = column.closest('[data-conversation-session]')
+        const sessionKey = sessionEl ? (sessionEl.getAttribute('data-conversation-session') || '') : ''
+        if (sessionKey !== lastSessionKey) {
+          lastSessionKey = sessionKey
+          // A session's view and navigator can land a moment after the id
+          // changes (replay/loading), so keep re-checking for a short bounded
+          // window instead of trusting a single early look.
+          sessionSettleUntil = performance.now() + 2500
+          railDirty = true
+          railGeo = null
+          railContentHeightCached = -1
+          railStructDirty = false
+          if (cachedRail !== null) clearRailTag(cachedRail)
+          cachedRail = null
+          railCandidate = null
+          railCandidateSince = 0
+          cachedView = null
+          cachedSeat = null
+          measureFull = true
         }
+
+        // Turn rail mask: hide immediately when the navigator is gone or
+        // replaced, then wait for a candidate to stay valid for 250ms before
+        // painting again. Re-tagging the same nav is never necessary: the
+        // strip is anchored to it, so a height change (a new turn, a shorter
+        // band) is followed by CSS.
+        railBlock: {
+          if (cachedRail !== null && (!cachedRail.isConnected || !column.contains(cachedRail))) {
+            railDirty = true
+          }
+          if (cachedRail !== null && cachedRail.isConnected && column.contains(cachedRail)) {
+            const scroller = cachedRail.firstElementChild
+            const contentHeight = scroller ? scroller.scrollHeight : 0
+            if (contentHeight !== railContentHeightCached) {
+              // The marks are fixed-pitch; once the frame hits its max-height
+              // the outer geometry no longer changes, so count changes above
+              // the cap need no re-measure.
+              const maxHeight = parseFloat(getComputedStyle(cachedRail).maxHeight) || 420
+              if (cachedRail.getBoundingClientRect().height < maxHeight - 1) railDirty = true
+              railContentHeightCached = contentHeight
+            }
+          }
+          // Recovery check: only while we believe there is no rail. If the host
+          // has since produced a visible navigator without any observable
+          // structural mutation (e.g. it merely toggled the active view), pick
+          // it up on the next beat. A normal, already-tagged rail never runs
+          // this, so the stable page still does no rail work.
+          if (!railDirty && !railStructDirty && railCandidate === null && cachedRail === null) {
+            const found = findRailNav(column, columnBox)
+            if (found.el !== null) railDirty = true
+          }
+          if (!railDirty && !railStructDirty && railCandidate === null) break railBlock
+        const now = performance.now()
+        let railValid = false
+        let railReason = 'too-few'
+
+        if (cachedRail !== null) {
+          const inColumn = cachedRail.isConnected && column.contains(cachedRail)
+          const box = inColumn ? cachedRail.getBoundingClientRect() : null
+          if (box !== null && box.width >= 1 && box.height >= 1) {
+            railValid = true
+            railReason = box.height < 40 ? 'compressed' : 'ok'
+          } else {
+            railReason = box === null
+              ? 'replaced'
+              : (getComputedStyle(cachedRail).display === 'none' ? 'hidden-by-sidebar' : 'squashed')
+            clearRailTag(cachedRail)
+            cachedRail = null
+            if (railHiddenAt === 0) railHiddenAt = now
+          }
+        }
+
+        // A nav being added or removed is the only structural change worth
+        // re-checking while a target is visible; a column resize just moves
+        // the strip and must not remove it.
+        if (railStructDirty) {
+          railStructDirty = false
+          const found = findRailNav(column, columnBox)
+          if (found.el !== cachedRail) {
+            if (cachedRail !== null) {
+              clearRailTag(cachedRail)
+              cachedRail = null
+              railValid = false
+              if (railHiddenAt === 0) railHiddenAt = now
+            }
+            railCandidate = found.el
+            railCandidateSince = found.el === null ? 0 : now
+            railReason = found.reason
+          }
+        }
+
+        if (railValid) {
+          railCandidate = null
+          railCandidateSince = 0
+          railHiddenAt = 0
+          railShownOnce = true
+          railMaskState = 'shown'
+          setRailState('shown: ' + railReason)
+        } else {
+          if (railCandidate !== null
+            && (!railCandidate.isConnected || !column.contains(railCandidate))) {
+            railCandidate = null
+            railCandidateSince = 0
+          }
+          if (railCandidate === null) {
+            const found = findRailNav(column, columnBox)
+            railCandidate = found.el
+            railCandidateSince = found.el === null ? 0 : now
+            if (found.el === null) railReason = found.reason
+          } else {
+            const box = railCandidate.getBoundingClientRect()
+            if (box.width < 1 || box.height < 1) {
+              railReason = getComputedStyle(railCandidate).display === 'none'
+                ? 'hidden-by-sidebar'
+                : 'squashed'
+              railCandidate = null
+              railCandidateSince = 0
+            }
+          }
+          if (railCandidate === null) {
+            railMaskState = 'hidden'
+            setRailState('hidden: ' + railReason)
+          } else {
+            const stableFor = now - railCandidateSince
+            const waitFor = railShownOnce ? 250 : 0
+            if (stableFor >= waitFor) {
+              cachedRail = railCandidate
+              railCandidate = null
+              railCandidateSince = 0
+              railHiddenAt = 0
+              railShownOnce = true
+              railGeo = null
+              railMaskState = 'shown'
+              setRailState('shown: '
+                + (cachedRail.getBoundingClientRect().height < 40 ? 'compressed' : 'ok'))
+            } else {
+              railMaskState = 'pending'
+              setRailState('pending')
+              railRecheck(waitFor - stableFor + 10)
+            }
+          }
+        }
+
         for (const el of document.querySelectorAll('[data-chat-bg-rail]')) {
-          if (el !== rail) {
-            el.removeAttribute('data-chat-bg-rail')
-            el.style.removeProperty('--chat-bg-rail-right')
-            // Undo only the containing block this plugin added; a position the
-            // host set inline is not ours to clear.
-            if (el.hasAttribute('data-chat-bg-rail-position')) {
-              el.removeAttribute('data-chat-bg-rail-position')
-              el.style.removeProperty('position')
-            }
-          }
+          if (el !== cachedRail) clearRailTag(el)
         }
-        if (rail) {
-          if (!rail.hasAttribute('data-chat-bg-rail')) {
-            rail.setAttribute('data-chat-bg-rail', '')
-            // Only add a containing block when the rail is static; never break sticky.
-            if (getComputedStyle(rail).position === 'static') {
-              rail.style.position = 'relative'
-              rail.setAttribute('data-chat-bg-rail-position', '')
-            }
+        const currentSlot = cachedRail !== null ? cachedRail.parentElement : null
+        for (const slot of document.querySelectorAll('[data-chat-bg-rail-slot]')) {
+          if (slot !== currentSlot) clearRailSlot(slot)
+        }
+        if (cachedRail !== null) applyRailTag(cachedRail, columnBox)
+          railDirty = false
+          if (cachedRail !== null) {
+            const scroller = cachedRail.firstElementChild
+            railContentHeightCached = scroller ? scroller.scrollHeight : 0
+          } else {
+            railContentHeightCached = 0
           }
-          // Never paint past the scrollport edge, otherwise the right corners get clipped.
-          const railBox = rail.getBoundingClientRect()
-          const room = columnBox.right - railBox.right - 4
-          rail.style.setProperty('--chat-bg-rail-right', Math.max(0, Math.min(14, room)).toFixed(0) + 'px')
         }
         const scrollEl = column.querySelector('[data-conversation-scroll]')
           || (column.closest('[data-conversation-scroll]'))
@@ -478,6 +747,20 @@ window.__ModuleLoader__.load({
           cachedSeat = column.querySelector('[data-composer-seat]')
         }
         const seatEl = cachedSeat
+        // The transcript mask must not include the turn navigator: the mask is
+        // re-rasterized while the transcript scrolls, and a rail inside that
+        // subtree flickers with it. Resolve the nav even while it is hidden or
+        // pending so the view walk can stop below it.
+        let railEl = cachedRail
+        if (railEl === null) {
+          for (const nav of column.querySelectorAll('nav')) {
+            if (nav.closest('[data-composer-seat]') !== null) continue
+            if (nav.querySelector('button[data-index]') !== null) {
+              railEl = nav
+              break
+            }
+          }
+        }
 
         // Walk up from real message content: the highest ancestor that does
         // not contain the composer is the transcript holder, whatever the
@@ -495,7 +778,8 @@ window.__ModuleLoader__.load({
             while (node && node !== column) {
               if (touchesComposer(node)) break
               const overflow = getComputedStyle(node).overflowY
-              if ((overflow === 'auto' || overflow === 'scroll') && node.clientHeight > 100) {
+              if ((overflow === 'auto' || overflow === 'scroll') && node.clientHeight > 100
+                && !(railEl !== null && node.contains(railEl))) {
                 viewEl = node
                 break
               }
@@ -510,6 +794,7 @@ window.__ModuleLoader__.load({
             let best = null
             while (node && node !== scrollEl && node !== column) {
               if (touchesComposer(node)) break
+              if (railEl !== null && node.contains(railEl)) break
               if (node.getBoundingClientRect().height > 120) best = node
               node = node.parentElement
             }
@@ -521,6 +806,7 @@ window.__ModuleLoader__.load({
             let best = 0
             for (const child of scrollEl.children) {
               if (touchesComposer(child)) continue
+              if (railEl !== null && child.contains(railEl)) continue
               const box = child.getBoundingClientRect()
               if (box.height <= 120) continue
               if (box.height > best) {
@@ -543,7 +829,8 @@ window.__ModuleLoader__.load({
         let cutValue = null
         // Masking the scroll body itself would cut through the composer seat;
         // without a transcript box there is nothing to cut, so skip the mask.
-        const target = viewEl || (scrollEl !== column && !touchesComposer(scrollEl) ? scrollEl : null)
+        const target = viewEl || (scrollEl !== column && !touchesComposer(scrollEl)
+          && !(railEl !== null && scrollEl.contains(railEl)) ? scrollEl : null)
         if (seatEl && target && !touchesComposer(target)) {
           if (!target.hasAttribute('data-chat-bg-view')) target.setAttribute('data-chat-bg-view', '')
           cutValue = updateCut(seatEl, target)
@@ -1062,6 +1349,17 @@ window.__ModuleLoader__.load({
         h('span', { key: 'v', style: { width: 52, textAlign: 'right' } }, INTERVAL_LABELS[Math.min(Math.max(0, Number(state.slide) || 0), INTERVAL_LABELS.length - 1)]),
       ]))
 
+      rows.push(h('div', { key: 'railDebug', className: 'chat-bg-row', 'data-row': 'switch' }, [
+        h('span', { key: 'l', className: 'chat-bg-label' }, t.railDebug),
+        h('input', {
+          key: 'c',
+          type: 'checkbox',
+          className: 'chat-bg-check',
+          checked: Boolean(state.railDebug),
+          onChange: (event) => setState({ railDebug: event.target.checked }),
+        }),
+      ]))
+
       rows.push(h('div', { key: 'sep1', className: 'chat-bg-sep' }))
 
       rows.push(h('div', { key: 'imgLabel', className: 'chat-bg-label' }, t.images))
@@ -1238,8 +1536,11 @@ window.__ModuleLoader__.load({
           style.textContent = CSS
           document.head.appendChild(style)
           paint()
+          renderRailBadge()
           return () => {
             style.remove()
+            if (railBadge && railBadge.parentNode) railBadge.parentNode.removeChild(railBadge)
+            railBadge = null
             const rootEl = document.documentElement
             rootEl.removeAttribute('data-chat-bg')
             rootEl.style.removeProperty('--chat-bg-image')
@@ -1254,7 +1555,33 @@ window.__ModuleLoader__.load({
           let settleTimer = 0
           let observedRoot = null
           let observedScroll = null
+          let railCheckTimer = 0
           const observer = new ResizeObserver(() => { schedule(true) })
+          // The navigator can be added or removed as part of a larger subtree
+          // (a session switch replaces the whole ChatView), so inspect every
+          // added/removed node for a nav, not only the top-level node. A
+          // mutation inside an existing nav (new marks, replacement buttons)
+          // is also a timeline change. Ordinary streaming mutations in the
+          // transcript do not involve a nav and are ignored.
+          const navObserver = new MutationObserver((records) => {
+            for (const record of records) {
+              const target = record.target
+              if (target.nodeType === 1
+                && (target.tagName === 'NAV' || target.closest('nav') !== null)) {
+                railStructDirty = true
+                schedule()
+                return
+              }
+              for (const node of [...record.addedNodes, ...record.removedNodes]) {
+                if (node.nodeType !== 1) continue
+                if (node.tagName === 'NAV' || node.querySelector('nav') !== null) {
+                  railStructDirty = true
+                  schedule()
+                  return
+                }
+              }
+            }
+          })
 
           // The window size does not change when a sidebar opens, so the
           // document element reports nothing. Observe the column itself.
@@ -1263,7 +1590,10 @@ window.__ModuleLoader__.load({
             if (rootEl && rootEl !== observedRoot) {
               if (observedRoot) observer.unobserve(observedRoot)
               observer.observe(rootEl)
+              navObserver.disconnect()
+              navObserver.observe(rootEl, { childList: true, subtree: true })
               observedRoot = rootEl
+              railDirty = true
             }
             const scrollEl = document.querySelector('[data-conversation-scroll]')
             if (scrollEl && scrollEl !== observedScroll) {
@@ -1281,6 +1611,7 @@ window.__ModuleLoader__.load({
           }
           const schedule = (fromResize) => {
             const now = performance.now()
+            railDirty = true
             if (fromResize) {
               // Hold the heavy re-discovery until the track has been still for
               // a beat; the per-frame light pass still follows the cut line.
@@ -1306,9 +1637,18 @@ window.__ModuleLoader__.load({
           }
           const timer = setInterval(() => {
             measureFull = true
+            if (performance.now() < sessionSettleUntil) railDirty = true
             burst = performance.now() + 150
             if (frame === 0) frame = requestAnimationFrame(tick)
           }, 500)
+          railRecheck = (delay) => {
+            clearTimeout(railCheckTimer)
+            railCheckTimer = setTimeout(() => {
+              measureFull = true
+              burst = performance.now() + 150
+              if (frame === 0) frame = requestAnimationFrame(tick)
+            }, Math.max(0, delay))
+          }
           schedule()
           let scrollTarget = null
           let scrollFrame = 0
@@ -1333,12 +1673,15 @@ window.__ModuleLoader__.load({
           return () => {
             window.removeEventListener('resize', onWindowResize)
             clearTimeout(settleTimer)
+            clearTimeout(railCheckTimer)
             clearInterval(scrollTimer)
             if (scrollTarget) scrollTarget.removeEventListener('scroll', onScroll)
             if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame)
             observer.disconnect()
+            navObserver.disconnect()
             clearInterval(timer)
             if (frame !== 0) cancelAnimationFrame(frame)
+            railRecheck = () => {}
           }
         })
         ctx.effect(() => {

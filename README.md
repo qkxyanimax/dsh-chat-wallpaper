@@ -24,6 +24,7 @@
 | 幻灯片 | 10 秒 / 30 秒 / 1 分钟 / 5 分钟 / 10 分钟 / 30 分钟 / 1 小时 |
 | 随机顺序 | 勾选后随机切图，不会连续重复同一张 |
 | 只看壁纸 | `Ctrl+Shift+B` 或面板按钮，隐藏所有界面只剩壁纸；按任意键或移动鼠标恢复 |
+| 时间轴诊断 | 面板里勾选后在左下角显示最近 8 次时间轴状态变化，用于排查时间轴不显示或闪烁 |
 
 图片切换做了**交叉淡入**：新图先解码，解码完成后淡入，画面上始终有一张已解码的图，不会有闪屏。
 
@@ -50,7 +51,7 @@ dsh plugin add https://github.com/qkxyanimax/dsh-chat-wallpaper
 1. 查看 [CHANGELOG.md](CHANGELOG.md) 或仓库的 Releases 页面，确认有新版本。
 2. 在插件页卸载当前版本。
 3. 重新「添加插件」，填入仓库地址安装。
-4. 重启 DSH。重装后插件页的版本标签会变成新版本（例如 `v1.0.1`）。
+4. 重启 DSH。重装后插件页的版本标签会变成新版本（例如 `v1.1.0`）。
 
 `~/.dsh/backgrounds/` 里的壁纸不受影响；设置面板里的参数存在 DSH 的本地存储里，重装后仍在。
 
@@ -92,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 会依次做语法检查、严格模式解析、加载冒烟测试。
 
-调试读数：控制台执行 `localStorage.setItem('chatBgDebug','1')` 后刷新，测量信息走 `console.debug`（没有任何界面浮层）。`localStorage.removeItem('chatBgDebug')` 关闭。
+调试读数：控制台执行 `localStorage.setItem('chatBgDebug','1')` 后刷新，测量信息走 `console.debug`。面板里的“时间轴诊断”会显示最近 8 次时间轴状态变化，用来判断是没有触发、被压缩还是被侧栏隐藏；不需要时取消勾选即可。`localStorage.removeItem('chatBgDebug')` 关闭控制台读数。
 
 ## 许可证
 
